@@ -92,6 +92,7 @@ fn handle_key(app: &mut App, key: KeyEvent, scan: &Sender<()>) -> Flow {
         KeyCode::Esc | KeyCode::Backspace | KeyCode::Left | KeyCode::Char('h') => app.back(),
         KeyCode::Char('s') => app.cycle_sort(),
         KeyCode::Char('S') => app.reverse_sort(),
+        KeyCode::Char('x') => app.reset_session(),
         KeyCode::Char('r') => {
             let _ = scan.send(());
         }

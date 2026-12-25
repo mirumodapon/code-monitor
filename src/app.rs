@@ -101,19 +101,29 @@ impl App {
     pub fn apply_snapshot(&mut self, snapshot: Snapshot, now: Instant) {
         match self.snapshot.take() {
             Some(previous) => self.record_changes(previous.files, &snapshot.files, now),
-            None => {
-                self.baseline = snapshot
-                    .languages
-                    .iter()
-                    .map(|stat| (stat.language.name, stat.counts.code))
-                    .collect();
-                self.baseline_total = snapshot.total.code;
-            }
+            None => self.set_baseline(&snapshot),
         }
         self.snapshot = Some(snapshot);
         self.scanning = false;
         self.updated_at = Some(now);
         self.clamp_selection();
+    }
+
+    pub fn reset_session(&mut self) {
+        self.changes.clear();
+        if let Some(snapshot) = self.snapshot.take() {
+            self.set_baseline(&snapshot);
+            self.snapshot = Some(snapshot);
+        }
+    }
+
+    fn set_baseline(&mut self, snapshot: &Snapshot) {
+        self.baseline = snapshot
+            .languages
+            .iter()
+            .map(|stat| (stat.language.name, stat.counts.code))
+            .collect();
+        self.baseline_total = snapshot.total.code;
     }
 
     fn record_changes(&mut self, previous: Vec<FileStat>, current: &[FileStat], now: Instant) {
@@ -326,6 +336,22 @@ mod tests {
 
         assert_eq!(app.session_delta("Rust", 14), 4);
         assert_eq!(app.total_session_delta(), 4);
+    }
+
+    #[test]
+    fn reset_session_clears_activity_and_moves_the_baseline() {
+        let mut app = app_with(vec![file("a.rs", &RUST, 10)]);
+        app.apply_snapshot(snapshot(vec![file("a.rs", &RUST, 14)]), Instant::now());
+
+        app.reset_session();
+
+        assert!(app.changes.is_empty());
+        assert_eq!(app.session_delta("Rust", 14), 0);
+        assert_eq!(app.total_session_delta(), 0);
+
+        app.apply_snapshot(snapshot(vec![file("a.rs", &RUST, 15)]), Instant::now());
+        assert_eq!(app.total_session_delta(), 1);
+        assert_eq!(app.changes.len(), 1);
     }
 
     #[test]

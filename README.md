@@ -37,6 +37,7 @@ counts as code, and comment markers inside string literals are ignored.
 | `s` | Next sort column |
 | `S` | Reverse the sort |
 | `r` | Rescan now |
+| `x` | Reset the session: clear the activity log and count deltas from now |
 | `q` / `Ctrl-C` | Quit |
 
 ## Development

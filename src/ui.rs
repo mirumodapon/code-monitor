@@ -317,7 +317,13 @@ fn draw_activity(frame: &mut Frame, app: &App, area: Rect, now: Instant) {
 }
 
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
-    let mut keys = vec![("↑↓", "move"), ("s", "sort"), ("S", "reverse"), ("r", "rescan")];
+    let mut keys = vec![
+        ("↑↓", "move"),
+        ("s", "sort"),
+        ("S", "reverse"),
+        ("r", "rescan"),
+        ("x", "reset"),
+    ];
     match app.view {
         View::Languages => keys.insert(1, ("⏎", "files")),
         View::Files { .. } => keys.insert(1, ("esc", "back")),
