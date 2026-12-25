@@ -1,3 +1,4 @@
+use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
@@ -10,6 +11,8 @@ use code_monitor::scan::{Scanner, Snapshot};
 use code_monitor::{ui, watch};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::{self, EnterAlternateScreen};
 
 const REDRAW_INTERVAL: Duration = Duration::from_millis(500);
 const INPUT_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -61,6 +64,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, inbox: &Receiver<Event>, sc
             if let TermEvent::Key(key) = event::read()? {
                 match handle_key(&mut app, key, scan) {
                     Flow::Continue => {}
+                    Flow::Suspend => suspend(terminal)?,
                     Flow::Quit => return Ok(()),
                 }
             }
@@ -81,6 +85,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, inbox: &Receiver<Event>, sc
 #[derive(PartialEq, Eq)]
 enum Flow {
     Continue,
+    Suspend,
     Quit,
 }
 
@@ -91,6 +96,7 @@ fn handle_key(app: &mut App, key: KeyEvent, scan: &Sender<()>) -> Flow {
     match key.code {
         KeyCode::Char('q') => return Flow::Quit,
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return Flow::Quit,
+        KeyCode::Char('z') if key.modifiers.contains(KeyModifiers::CONTROL) => return Flow::Suspend,
         KeyCode::Up | KeyCode::Char('k') => app.move_selection(-1),
         KeyCode::Down | KeyCode::Char('j') => app.move_selection(1),
         KeyCode::PageUp => app.move_selection(-10),
@@ -109,6 +115,22 @@ fn handle_key(app: &mut App, key: KeyEvent, scan: &Sender<()>) -> Flow {
         _ => {}
     }
     Flow::Continue
+}
+
+#[cfg(unix)]
+fn suspend(terminal: &mut DefaultTerminal) -> Result<()> {
+    ratatui::restore();
+    // SAFETY: raise only sends a signal to this process; SIGTSTP stops it until SIGCONT.
+    unsafe { libc::raise(libc::SIGTSTP) };
+    terminal::enable_raw_mode()?;
+    execute!(io::stdout(), EnterAlternateScreen)?;
+    terminal.clear()?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn suspend(_terminal: &mut DefaultTerminal) -> Result<()> {
+    Ok(())
 }
 
 fn spawn_scanner(root: PathBuf, events: Sender<Event>) -> Sender<()> {
