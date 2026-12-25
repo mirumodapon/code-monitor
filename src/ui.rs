@@ -74,7 +74,7 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect, now: Instant) {
     } else if app.watching {
         Span::styled("● live", Style::new().fg(ADDED).bold())
     } else {
-        Span::styled("○ paused", Style::new().fg(MUTED))
+        Span::styled("○ not watching", Style::new().fg(MUTED))
     };
     let mut right = vec![status];
     if let (Some(updated), Some(snapshot)) = (app.updated_at, &app.snapshot) {

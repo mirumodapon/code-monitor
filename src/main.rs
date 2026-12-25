@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use code_monitor::app::App;
 use code_monitor::scan::{Scanner, Snapshot};
-use code_monitor::ui;
+use code_monitor::{ui, watch};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
@@ -23,6 +23,7 @@ struct Args {
 enum Event {
     Key(KeyEvent),
     Resize,
+    ScanStarted,
     Scanned(Snapshot),
 }
 
@@ -38,8 +39,15 @@ fn main() -> Result<()> {
     let scan_requests = spawn_scanner(root.clone(), events.clone());
     spawn_input_reader(events);
 
+    let watch_requests = scan_requests.clone();
+    let watcher = watch::watch(root.clone(), move || {
+        let _ = watch_requests.send(());
+    });
+    let mut app = App::new(root);
+    app.watching = watcher.is_ok();
+
     let mut terminal = ratatui::init();
-    let result = run(&mut terminal, App::new(root), &inbox, &scan_requests);
+    let result = run(&mut terminal, app, &inbox, &scan_requests);
     ratatui::restore();
     result
 }
@@ -53,6 +61,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, inbox: &Receiver<Event>, sc
                     return Ok(());
                 }
             }
+            Ok(Event::ScanStarted) => app.scanning = true,
             Ok(Event::Scanned(snapshot)) => app.apply_snapshot(snapshot, Instant::now()),
             Ok(Event::Resize) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
@@ -84,7 +93,6 @@ fn handle_key(app: &mut App, key: KeyEvent, scan: &Sender<()>) -> Flow {
         KeyCode::Char('s') => app.cycle_sort(),
         KeyCode::Char('S') => app.reverse_sort(),
         KeyCode::Char('r') => {
-            app.scanning = true;
             let _ = scan.send(());
         }
         _ => {}
@@ -99,6 +107,9 @@ fn spawn_scanner(root: PathBuf, events: Sender<Event>) -> Sender<()> {
         let mut scanner = Scanner::new(root);
         while pending.recv().is_ok() {
             while pending.try_recv().is_ok() {}
+            if events.send(Event::ScanStarted).is_err() {
+                return;
+            }
             if events.send(Event::Scanned(scanner.scan())).is_err() {
                 return;
             }
