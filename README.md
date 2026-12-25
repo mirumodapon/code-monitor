@@ -5,7 +5,7 @@ spirit of [cloc](https://github.com/AlDanial/cloc), that updates itself
 while you edit.
 
 ```sh
-make install        # installs the `cm` command into ~/.cargo/bin
+make install        # installs the `cm` command into ~/.local/bin
 cm [PATH]
 ```
 
@@ -50,7 +50,8 @@ counts as code, and comment markers inside string literals are ignored.
 | `make check` | Format check, clippy and tests; must pass before every commit |
 | `make fmt` | Format the code |
 | `make build` / `make release` | Debug or release build |
-| `make install` | Install the `cm` command into `~/.cargo/bin` |
+| `make install` | Install the `cm` command into `~/.local/bin` (override with `PREFIX=` or `BINDIR=`) |
+| `make uninstall` | Remove the installed `cm` |
 | `make clean` | Remove build output |
 
 ## License
