@@ -1,0 +1,371 @@
+use std::cmp::Ordering;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use ratatui::widgets::TableState;
+
+use crate::counter::LineCounts;
+use crate::scan::{FileStat, LanguageStat, Snapshot};
+
+const MAX_CHANGES: usize = 200;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortKey {
+    Code,
+    Comment,
+    Blank,
+    Files,
+    Name,
+}
+
+impl SortKey {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Code => Self::Comment,
+            Self::Comment => Self::Blank,
+            Self::Blank => Self::Files,
+            Self::Files => Self::Name,
+            Self::Name => Self::Code,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Code => "code",
+            Self::Comment => "comment",
+            Self::Blank => "blank",
+            Self::Files => "files",
+            Self::Name => "name",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum View {
+    Languages,
+    Files { language: &'static str },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind {
+    Added,
+    Modified,
+    Removed,
+}
+
+#[derive(Debug, Clone)]
+pub struct Change {
+    pub at: Instant,
+    pub path: PathBuf,
+    pub language: &'static str,
+    pub kind: ChangeKind,
+    pub code_delta: i64,
+}
+
+pub struct App {
+    pub root: PathBuf,
+    pub snapshot: Option<Snapshot>,
+    pub sort: SortKey,
+    pub ascending: bool,
+    pub view: View,
+    pub table: TableState,
+    pub scanning: bool,
+    pub watching: bool,
+    pub updated_at: Option<Instant>,
+    pub changes: VecDeque<Change>,
+    baseline: HashMap<&'static str, u64>,
+    baseline_total: u64,
+    languages_view_selection: usize,
+}
+
+impl App {
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            snapshot: None,
+            sort: SortKey::Code,
+            ascending: false,
+            view: View::Languages,
+            table: TableState::default().with_selected(Some(0)),
+            scanning: true,
+            watching: false,
+            updated_at: None,
+            changes: VecDeque::new(),
+            baseline: HashMap::new(),
+            baseline_total: 0,
+            languages_view_selection: 0,
+        }
+    }
+
+    pub fn apply_snapshot(&mut self, snapshot: Snapshot, now: Instant) {
+        match self.snapshot.take() {
+            Some(previous) => self.record_changes(previous.files, &snapshot.files, now),
+            None => {
+                self.baseline = snapshot
+                    .languages
+                    .iter()
+                    .map(|stat| (stat.language.name, stat.counts.code))
+                    .collect();
+                self.baseline_total = snapshot.total.code;
+            }
+        }
+        self.snapshot = Some(snapshot);
+        self.scanning = false;
+        self.updated_at = Some(now);
+        self.clamp_selection();
+    }
+
+    fn record_changes(&mut self, previous: Vec<FileStat>, current: &[FileStat], now: Instant) {
+        let mut before: HashMap<PathBuf, FileStat> = previous.into_iter().map(|f| (f.path.clone(), f)).collect();
+        let mut new_changes = Vec::new();
+        for file in current {
+            let (kind, old_code) = match before.remove(&file.path) {
+                None => (ChangeKind::Added, 0),
+                Some(old) if old.counts != file.counts => (ChangeKind::Modified, old.counts.code),
+                Some(_) => continue,
+            };
+            new_changes.push(self.change(file, kind, file.counts.code as i64 - old_code as i64, now));
+        }
+        for file in before.into_values() {
+            new_changes.push(self.change(&file, ChangeKind::Removed, -(file.counts.code as i64), now));
+        }
+        new_changes.sort_by(|a, b| a.path.cmp(&b.path));
+        for change in new_changes.into_iter().rev() {
+            self.changes.push_front(change);
+        }
+        self.changes.truncate(MAX_CHANGES);
+    }
+
+    fn change(&self, file: &FileStat, kind: ChangeKind, code_delta: i64, at: Instant) -> Change {
+        Change {
+            at,
+            path: self.relative(&file.path).to_path_buf(),
+            language: file.language.name,
+            kind,
+            code_delta,
+        }
+    }
+
+    pub fn relative<'p>(&self, path: &'p Path) -> &'p Path {
+        path.strip_prefix(&self.root).unwrap_or(path)
+    }
+
+    pub fn session_delta(&self, language: &str, code: u64) -> i64 {
+        code as i64 - self.baseline.get(language).copied().unwrap_or(0) as i64
+    }
+
+    pub fn total_session_delta(&self) -> i64 {
+        let code = self.snapshot.as_ref().map_or(0, |s| s.total.code);
+        code as i64 - self.baseline_total as i64
+    }
+
+    pub fn languages(&self) -> Vec<&LanguageStat> {
+        let Some(snapshot) = &self.snapshot else {
+            return Vec::new();
+        };
+        let mut rows: Vec<&LanguageStat> = snapshot.languages.iter().collect();
+        rows.sort_by(|a, b| {
+            let primary = match self.sort {
+                SortKey::Name => a.language.name.cmp(b.language.name),
+                SortKey::Files => a.files.cmp(&b.files),
+                key => counts_key(&a.counts, key).cmp(&counts_key(&b.counts, key)),
+            };
+            self.directed(primary).then(a.language.name.cmp(b.language.name))
+        });
+        rows
+    }
+
+    pub fn files(&self, language: &str) -> Vec<&FileStat> {
+        let Some(snapshot) = &self.snapshot else {
+            return Vec::new();
+        };
+        let mut rows: Vec<&FileStat> = snapshot.files.iter().filter(|f| f.language.name == language).collect();
+        rows.sort_by(|a, b| {
+            let primary = match self.sort {
+                SortKey::Name | SortKey::Files => a.path.cmp(&b.path),
+                key => counts_key(&a.counts, key).cmp(&counts_key(&b.counts, key)),
+            };
+            self.directed(primary).then(a.path.cmp(&b.path))
+        });
+        rows
+    }
+
+    fn directed(&self, ordering: Ordering) -> Ordering {
+        if self.ascending { ordering } else { ordering.reverse() }
+    }
+
+    fn row_count(&self) -> usize {
+        match self.view {
+            View::Languages => self.languages().len(),
+            View::Files { language } => self.files(language).len(),
+        }
+    }
+
+    fn clamp_selection(&mut self) {
+        let count = self.row_count();
+        let selected = self.table.selected().unwrap_or(0);
+        self.table.select(Some(selected.min(count.saturating_sub(1))));
+    }
+
+    pub fn move_selection(&mut self, offset: isize) {
+        let count = self.row_count();
+        if count == 0 {
+            return;
+        }
+        let selected = self.table.selected().unwrap_or(0) as isize + offset;
+        self.table.select(Some(selected.clamp(0, count as isize - 1) as usize));
+    }
+
+    pub fn select_first(&mut self) {
+        self.table.select(Some(0));
+    }
+
+    pub fn select_last(&mut self) {
+        self.table.select(Some(self.row_count().saturating_sub(1)));
+    }
+
+    pub fn cycle_sort(&mut self) {
+        self.sort = self.sort.next();
+        self.ascending = self.sort == SortKey::Name;
+    }
+
+    pub fn reverse_sort(&mut self) {
+        self.ascending = !self.ascending;
+    }
+
+    pub fn enter(&mut self) {
+        if self.view != View::Languages {
+            return;
+        }
+        let selected = self.table.selected().unwrap_or(0);
+        let Some(language) = self.languages().get(selected).map(|stat| stat.language.name) else {
+            return;
+        };
+        self.languages_view_selection = selected;
+        self.view = View::Files { language };
+        self.table.select(Some(0));
+    }
+
+    pub fn back(&mut self) {
+        if self.view == View::Languages {
+            return;
+        }
+        self.view = View::Languages;
+        self.table.select(Some(self.languages_view_selection));
+        self.clamp_selection();
+    }
+}
+
+fn counts_key(counts: &LineCounts, key: SortKey) -> u64 {
+    match key {
+        SortKey::Comment => counts.comment,
+        SortKey::Blank => counts.blank,
+        _ => counts.code,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::language::{PYTHON, RUST};
+
+    fn file(path: &str, language: &'static crate::language::Language, code: u64) -> FileStat {
+        FileStat {
+            path: PathBuf::from("/repo").join(path),
+            language,
+            counts: LineCounts {
+                code,
+                ..LineCounts::default()
+            },
+        }
+    }
+
+    fn snapshot(files: Vec<FileStat>) -> Snapshot {
+        Snapshot::from_files(files, 0, Duration::ZERO)
+    }
+
+    fn app_with(files: Vec<FileStat>) -> App {
+        let mut app = App::new(PathBuf::from("/repo"));
+        app.apply_snapshot(snapshot(files), Instant::now());
+        app
+    }
+
+    #[test]
+    fn records_added_modified_and_removed_files() {
+        let mut app = app_with(vec![file("a.rs", &RUST, 10), file("b.rs", &RUST, 5)]);
+
+        app.apply_snapshot(
+            snapshot(vec![file("a.rs", &RUST, 12), file("c.py", &PYTHON, 3)]),
+            Instant::now(),
+        );
+
+        let summary: Vec<(String, ChangeKind, i64)> = app
+            .changes
+            .iter()
+            .map(|c| (c.path.display().to_string(), c.kind, c.code_delta))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("a.rs".to_string(), ChangeKind::Modified, 2),
+                ("b.rs".to_string(), ChangeKind::Removed, -5),
+                ("c.py".to_string(), ChangeKind::Added, 3),
+            ]
+        );
+    }
+
+    #[test]
+    fn first_snapshot_is_the_session_baseline() {
+        let mut app = app_with(vec![file("a.rs", &RUST, 10)]);
+        assert!(app.changes.is_empty());
+
+        app.apply_snapshot(snapshot(vec![file("a.rs", &RUST, 14)]), Instant::now());
+
+        assert_eq!(app.session_delta("Rust", 14), 4);
+        assert_eq!(app.total_session_delta(), 4);
+    }
+
+    #[test]
+    fn sorts_languages_by_selected_key() {
+        let mut app = app_with(vec![
+            file("a.rs", &RUST, 10),
+            file("b.py", &PYTHON, 20),
+            file("c.py", &PYTHON, 1),
+        ]);
+        let names = |app: &App| app.languages().iter().map(|s| s.language.name).collect::<Vec<_>>();
+
+        assert_eq!(names(&app), ["Python", "Rust"]);
+        app.reverse_sort();
+        assert_eq!(names(&app), ["Rust", "Python"]);
+        app.sort = SortKey::Name;
+        app.ascending = true;
+        assert_eq!(names(&app), ["Python", "Rust"]);
+    }
+
+    #[test]
+    fn drilling_into_a_language_and_back_restores_the_selection() {
+        let mut app = app_with(vec![file("a.rs", &RUST, 10), file("b.py", &PYTHON, 20)]);
+        app.move_selection(1);
+
+        app.enter();
+        assert_eq!(app.view, View::Files { language: "Rust" });
+        assert_eq!(app.table.selected(), Some(0));
+
+        app.back();
+        assert_eq!(app.view, View::Languages);
+        assert_eq!(app.table.selected(), Some(1));
+    }
+
+    #[test]
+    fn selection_stays_in_range_when_rows_disappear() {
+        let mut app = app_with(vec![file("a.rs", &RUST, 10), file("b.py", &PYTHON, 20)]);
+        app.select_last();
+
+        app.apply_snapshot(snapshot(vec![file("a.rs", &RUST, 10)]), Instant::now());
+
+        assert_eq!(app.table.selected(), Some(0));
+    }
+}

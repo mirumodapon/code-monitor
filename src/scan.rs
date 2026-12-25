@@ -35,7 +35,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    fn new(files: Vec<FileStat>, recounted: usize, duration: Duration) -> Self {
+    pub fn from_files(files: Vec<FileStat>, recounted: usize, duration: Duration) -> Self {
         let mut by_name: HashMap<&'static str, LanguageStat> = HashMap::new();
         for file in &files {
             let entry = by_name.entry(file.language.name).or_insert(LanguageStat {
@@ -116,7 +116,7 @@ impl Scanner {
 
         let mut files: Vec<FileStat> = self.cache.values().filter_map(|cached| cached.stat.clone()).collect();
         files.sort_by(|a, b| a.path.cmp(&b.path));
-        Snapshot::new(files, recounted, started.elapsed())
+        Snapshot::from_files(files, recounted, started.elapsed())
     }
 
     fn walk(&self) -> Vec<(PathBuf, &'static Language, Fingerprint)> {
