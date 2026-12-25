@@ -52,3 +52,7 @@ counts as code, and comment markers inside string literals are ignored.
 | `make build` / `make release` | Debug or release build |
 | `make install` | Install the `cm` command into `~/.cargo/bin` |
 | `make clean` | Remove build output |
+
+## License
+
+[MIT](LICENSE)
