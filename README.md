@@ -1,0 +1,39 @@
+# code-monitor
+
+A live terminal dashboard of the lines of code in a project, in the
+spirit of [cloc](https://github.com/AlDanial/cloc), that updates itself
+while you edit.
+
+```sh
+cargo run --release -- [PATH]
+```
+
+`PATH` defaults to the current directory. Files ignored by `.gitignore`,
+hidden files and binary files are skipped.
+
+## What it shows
+
+- **Summary cards**: files, code, comment, blank and total lines, plus
+  how much code changed since the monitor started
+- **Composition bar**: each language's share of the code
+- **Languages table**: cloc's columns, a session delta and a share bar;
+  press Enter to see the files of a language
+- **Activity**: files added (`+`), modified (`~`) or removed (`-`), with
+  the change in code lines; rows touched in the last few seconds are
+  highlighted in the table
+
+Lines are classified like cloc does: a line with both code and a comment
+counts as code, and comment markers inside string literals are ignored.
+
+## Keys
+
+| Key | Action |
+|---|---|
+| `↑` `↓` / `j` `k` | Move |
+| `PgUp` `PgDn`, `g` `G` | Jump |
+| `Enter` / `l` | Show the files of a language |
+| `Esc` / `h` | Back to languages |
+| `s` | Next sort column |
+| `S` | Reverse the sort |
+| `r` | Rescan now |
+| `q` / `Ctrl-C` | Quit |
