@@ -239,6 +239,7 @@ dependencies = [
  "anyhow",
  "clap",
  "ignore",
+ "libc",
  "notify-debouncer-mini",
  "ratatui",
 ]

@@ -41,6 +41,7 @@ counts as code, and comment markers inside string literals are ignored.
 | `S` | Reverse the sort |
 | `r` | Rescan now |
 | `x` | Reset the session: clear the activity log and count deltas from now |
+| `Ctrl-Z` | Suspend to the shell; resume with `fg` |
 | `q` / `Ctrl-C` | Quit |
 
 ## Development

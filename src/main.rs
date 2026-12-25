@@ -1,5 +1,6 @@
+use std::io;
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -10,8 +11,11 @@ use code_monitor::scan::{Scanner, Snapshot};
 use code_monitor::{ui, watch};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::execute;
+use ratatui::crossterm::terminal::{self, EnterAlternateScreen};
 
 const REDRAW_INTERVAL: Duration = Duration::from_millis(500);
+const INPUT_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Parser)]
 #[command(name = "cm", version, about = "Live line-of-code dashboard for a project directory")]
@@ -21,8 +25,6 @@ struct Args {
 }
 
 enum Event {
-    Key(KeyEvent),
-    Resize,
     ScanStarted,
     Scanned(Snapshot),
 }
@@ -36,8 +38,7 @@ fn main() -> Result<()> {
     anyhow::ensure!(root.is_dir(), "{} is not a directory", root.display());
 
     let (events, inbox) = mpsc::channel();
-    let scan_requests = spawn_scanner(root.clone(), events.clone());
-    spawn_input_reader(events);
+    let scan_requests = spawn_scanner(root.clone(), events);
 
     let watch_requests = scan_requests.clone();
     let watcher = watch::watch(root.clone(), move || {
@@ -53,18 +54,30 @@ fn main() -> Result<()> {
 }
 
 fn run(terminal: &mut DefaultTerminal, mut app: App, inbox: &Receiver<Event>, scan: &Sender<()>) -> Result<()> {
+    let mut last_draw: Option<Instant> = None;
     loop {
-        terminal.draw(|frame| ui::draw(frame, &mut app, Instant::now()))?;
-        match inbox.recv_timeout(REDRAW_INTERVAL) {
-            Ok(Event::Key(key)) => {
-                if handle_key(&mut app, key, scan) == Flow::Quit {
-                    return Ok(());
+        if last_draw.is_none_or(|at| at.elapsed() >= REDRAW_INTERVAL) {
+            terminal.draw(|frame| ui::draw(frame, &mut app, Instant::now()))?;
+            last_draw = Some(Instant::now());
+        }
+        if event::poll(INPUT_POLL_INTERVAL)? {
+            if let TermEvent::Key(key) = event::read()? {
+                match handle_key(&mut app, key, scan) {
+                    Flow::Continue => {}
+                    Flow::Suspend => suspend(terminal)?,
+                    Flow::Quit => return Ok(()),
                 }
             }
-            Ok(Event::ScanStarted) => app.scanning = true,
-            Ok(Event::Scanned(snapshot)) => app.apply_snapshot(snapshot, Instant::now()),
-            Ok(Event::Resize) | Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+            last_draw = None;
+        }
+        loop {
+            match inbox.try_recv() {
+                Ok(Event::ScanStarted) => app.scanning = true,
+                Ok(Event::Scanned(snapshot)) => app.apply_snapshot(snapshot, Instant::now()),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return Ok(()),
+            }
+            last_draw = None;
         }
     }
 }
@@ -72,6 +85,7 @@ fn run(terminal: &mut DefaultTerminal, mut app: App, inbox: &Receiver<Event>, sc
 #[derive(PartialEq, Eq)]
 enum Flow {
     Continue,
+    Suspend,
     Quit,
 }
 
@@ -82,6 +96,7 @@ fn handle_key(app: &mut App, key: KeyEvent, scan: &Sender<()>) -> Flow {
     match key.code {
         KeyCode::Char('q') => return Flow::Quit,
         KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return Flow::Quit,
+        KeyCode::Char('z') if key.modifiers.contains(KeyModifiers::CONTROL) => return Flow::Suspend,
         KeyCode::Up | KeyCode::Char('k') => app.move_selection(-1),
         KeyCode::Down | KeyCode::Char('j') => app.move_selection(1),
         KeyCode::PageUp => app.move_selection(-10),
@@ -102,6 +117,22 @@ fn handle_key(app: &mut App, key: KeyEvent, scan: &Sender<()>) -> Flow {
     Flow::Continue
 }
 
+#[cfg(unix)]
+fn suspend(terminal: &mut DefaultTerminal) -> Result<()> {
+    ratatui::restore();
+    // SAFETY: raise only sends a signal to this process; SIGTSTP stops it until SIGCONT.
+    unsafe { libc::raise(libc::SIGTSTP) };
+    terminal::enable_raw_mode()?;
+    execute!(io::stdout(), EnterAlternateScreen)?;
+    terminal.clear()?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn suspend(_terminal: &mut DefaultTerminal) -> Result<()> {
+    Ok(())
+}
+
 fn spawn_scanner(root: PathBuf, events: Sender<Event>) -> Sender<()> {
     let (requests, pending) = mpsc::channel::<()>();
     requests.send(()).expect("receiver is alive");
@@ -118,19 +149,4 @@ fn spawn_scanner(root: PathBuf, events: Sender<Event>) -> Sender<()> {
         }
     });
     requests
-}
-
-fn spawn_input_reader(events: Sender<Event>) {
-    thread::spawn(move || {
-        while let Ok(event) = event::read() {
-            let forwarded = match event {
-                TermEvent::Key(key) => Event::Key(key),
-                TermEvent::Resize(..) => Event::Resize,
-                _ => continue,
-            };
-            if events.send(forwarded).is_err() {
-                return;
-            }
-        }
-    });
 }
