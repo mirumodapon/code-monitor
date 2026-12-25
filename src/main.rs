@@ -14,7 +14,7 @@ use ratatui::crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, Key
 const REDRAW_INTERVAL: Duration = Duration::from_millis(500);
 
 #[derive(Parser)]
-#[command(version, about = "Live line-of-code dashboard for a project directory")]
+#[command(name = "cm", version, about = "Live line-of-code dashboard for a project directory")]
 struct Args {
     #[arg(default_value = ".")]
     path: PathBuf,
