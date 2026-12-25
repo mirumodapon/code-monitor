@@ -6,6 +6,7 @@ while you edit.
 
 ```sh
 cargo run --release -- [PATH]
+make run ARGS=[PATH]
 ```
 
 `PATH` defaults to the current directory. Files ignored by `.gitignore`,
@@ -37,3 +38,13 @@ counts as code, and comment markers inside string literals are ignored.
 | `S` | Reverse the sort |
 | `r` | Rescan now |
 | `q` / `Ctrl-C` | Quit |
+
+## Development
+
+| Command | Action |
+|---|---|
+| `make check` | Format check, clippy and tests; must pass before every commit |
+| `make fmt` | Format the code |
+| `make build` / `make release` | Debug or release build |
+| `make install` | Install `code-monitor` into `~/.cargo/bin` |
+| `make clean` | Remove build output |
