@@ -4,9 +4,9 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Cell, Padding, Paragraph, Row, Table};
+use ratatui::widgets::{Block, BorderType, Cell, HighlightSpacing, List, ListItem, Padding, Paragraph, Row, Table};
 
-use crate::app::{App, Change, ChangeKind, SortKey, View};
+use crate::app::{App, Change, ChangeKind, Focus, SortKey, View};
 use crate::counter::LineCounts;
 use crate::language::Language;
 
@@ -14,6 +14,7 @@ const ACCENT: Color = Color::Rgb(137, 180, 250);
 const MUTED: Color = Color::Rgb(127, 132, 156);
 const BORDER: Color = Color::Rgb(69, 71, 90);
 const SELECTED_BG: Color = Color::Rgb(49, 50, 68);
+const UNFOCUSED_SELECTED_BG: Color = Color::Rgb(36, 37, 50);
 const CODE: Color = Color::Rgb(166, 227, 161);
 const COMMENT: Color = Color::Rgb(137, 220, 235);
 const BLANK: Color = Color::Rgb(166, 173, 200);
@@ -60,6 +61,16 @@ fn panel(title: &str) -> Block<'_> {
         .border_style(Style::new().fg(BORDER))
         .padding(Padding::horizontal(1))
         .title(Line::from(format!(" {title} ")).fg(ACCENT).bold())
+}
+
+fn focusable_panel(title: &str, focused: bool) -> Block<'_> {
+    if focused {
+        panel(title)
+            .border_type(BorderType::Thick)
+            .border_style(Style::new().fg(ACCENT))
+    } else {
+        panel(title).title_style(Style::new().fg(MUTED).not_bold())
+    }
 }
 
 fn draw_header(frame: &mut Frame, app: &App, area: Rect, now: Instant) {
@@ -252,12 +263,14 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect, now: Instant) {
     };
 
     let empty = rows.is_empty();
+    let focused = app.focus == Focus::Table;
     let table = Table::new(rows, widths)
         .header(header.style(header_style).bottom_margin(1))
         .column_spacing(1)
-        .row_highlight_style(Style::new().bg(SELECTED_BG).add_modifier(Modifier::BOLD))
-        .highlight_symbol("▌ ")
-        .block(panel(&title));
+        .row_highlight_style(selection_style(focused))
+        .highlight_symbol(if focused { "▌ " } else { "  " })
+        .highlight_spacing(HighlightSpacing::Always)
+        .block(focusable_panel(&title, focused));
     frame.render_stateful_widget(table, area, &mut app.table);
 
     if empty {
@@ -273,12 +286,13 @@ fn draw_table(frame: &mut Frame, app: &mut App, area: Rect, now: Instant) {
     }
 }
 
-fn draw_activity(frame: &mut Frame, app: &App, area: Rect, now: Instant) {
-    let block = panel("Activity");
+fn draw_activity(frame: &mut Frame, app: &mut App, area: Rect, now: Instant) {
+    let focused = app.focus == Focus::Activity;
+    let block = focusable_panel("Activity", focused);
     let inner = block.inner(area);
-    frame.render_widget(block, area);
 
     if app.changes.is_empty() {
+        frame.render_widget(block, area);
         let hint = if app.watching {
             "Watching for changes…"
         } else {
@@ -288,10 +302,10 @@ fn draw_activity(frame: &mut Frame, app: &App, area: Rect, now: Instant) {
         return;
     }
 
-    let lines: Vec<Line> = app
+    let path_width = (inner.width as usize).saturating_sub(2);
+    let items: Vec<ListItem> = app
         .changes
         .iter()
-        .take(inner.height as usize)
         .map(|change| {
             let (symbol, color) = match change.kind {
                 ChangeKind::Added => ("+", ADDED),
@@ -301,34 +315,45 @@ fn draw_activity(frame: &mut Frame, app: &App, area: Rect, now: Instant) {
             let age = format!("{:>4} ", ago(now.duration_since(change.at)));
             let delta = format!(" {}", signed(change.code_delta));
             let reserved = age.len() + 2 + delta.len();
-            let path = truncate_start(
-                &change.path.display().to_string(),
-                (inner.width as usize).saturating_sub(reserved),
-            );
-            Line::from(vec![
+            let path = truncate_start(&change.path.display().to_string(), path_width.saturating_sub(reserved));
+            ListItem::new(Line::from(vec![
                 Span::styled(age, Style::new().fg(MUTED)),
                 Span::styled(format!("{symbol} "), Style::new().fg(color).bold()),
                 Span::raw(path),
                 Span::styled(delta, Style::new().fg(delta_color(change.code_delta))),
-            ])
+            ]))
         })
         .collect();
-    frame.render_widget(Paragraph::new(lines), inner);
+    let list = List::new(items)
+        .block(block)
+        .highlight_style(if focused { selection_style(true) } else { Style::new() })
+        .highlight_symbol(if focused { "▌ " } else { "  " })
+        .highlight_spacing(HighlightSpacing::Always);
+    frame.render_stateful_widget(list, area, &mut app.activity);
+}
+
+fn selection_style(focused: bool) -> Style {
+    if focused {
+        Style::new().bg(SELECTED_BG).add_modifier(Modifier::BOLD)
+    } else {
+        Style::new().bg(UNFOCUSED_SELECTED_BG)
+    }
 }
 
 fn draw_footer(frame: &mut Frame, app: &App, area: Rect) {
-    let mut keys = vec![
-        ("↑↓", "move"),
+    let mut keys = vec![("tab", "focus"), ("↑↓", "move")];
+    match (app.focus, &app.view) {
+        (Focus::Activity, _) => keys.extend([("⏎", "open file"), ("esc", "back")]),
+        (Focus::Table, View::Languages) => keys.push(("⏎", "files")),
+        (Focus::Table, View::Files { .. }) => keys.push(("esc", "back")),
+    }
+    keys.extend([
         ("s", "sort"),
         ("S", "reverse"),
         ("r", "rescan"),
         ("x", "reset"),
-    ];
-    match app.view {
-        View::Languages => keys.insert(1, ("⏎", "files")),
-        View::Files { .. } => keys.insert(1, ("esc", "back")),
-    }
-    keys.push(("q", "quit"));
+        ("q", "quit"),
+    ]);
 
     let mut spans = Vec::new();
     for (key, action) in keys {

@@ -3,7 +3,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use ratatui::widgets::TableState;
+use ratatui::widgets::{ListState, TableState};
 
 use crate::counter::LineCounts;
 use crate::scan::{FileStat, LanguageStat, Snapshot};
@@ -48,6 +48,12 @@ pub enum View {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    Table,
+    Activity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChangeKind {
     Added,
     Modified,
@@ -70,6 +76,8 @@ pub struct App {
     pub ascending: bool,
     pub view: View,
     pub table: TableState,
+    pub focus: Focus,
+    pub activity: ListState,
     pub scanning: bool,
     pub watching: bool,
     pub updated_at: Option<Instant>,
@@ -88,6 +96,8 @@ impl App {
             ascending: false,
             view: View::Languages,
             table: TableState::default().with_selected(Some(0)),
+            focus: Focus::Table,
+            activity: ListState::default(),
             scanning: true,
             watching: false,
             updated_at: None,
@@ -111,6 +121,7 @@ impl App {
 
     pub fn reset_session(&mut self) {
         self.changes.clear();
+        self.activity.select(None);
         if let Some(snapshot) = self.snapshot.take() {
             self.set_baseline(&snapshot);
             self.snapshot = Some(snapshot);
@@ -141,10 +152,12 @@ impl App {
             new_changes.push(self.change(&file, ChangeKind::Removed, -(file.counts.code as i64), now));
         }
         new_changes.sort_by(|a, b| a.path.cmp(&b.path));
+        let inserted = new_changes.len();
         for change in new_changes.into_iter().rev() {
             self.changes.push_front(change);
         }
         self.changes.truncate(MAX_CHANGES);
+        self.shift_activity_selection(inserted);
     }
 
     fn change(&self, file: &FileStat, kind: ChangeKind, code_delta: i64, at: Instant) -> Change {
@@ -218,21 +231,43 @@ impl App {
         self.table.select(Some(selected.min(count.saturating_sub(1))));
     }
 
-    pub fn move_selection(&mut self, offset: isize) {
-        let count = self.row_count();
-        if count == 0 {
-            return;
+    pub fn focus_next(&mut self) {
+        self.focus = match self.focus {
+            Focus::Table => Focus::Activity,
+            Focus::Activity => Focus::Table,
+        };
+        if self.focus == Focus::Activity && self.activity.selected().is_none() && !self.changes.is_empty() {
+            self.activity.select(Some(0));
         }
-        let selected = self.table.selected().unwrap_or(0) as isize + offset;
-        self.table.select(Some(selected.clamp(0, count as isize - 1) as usize));
+    }
+
+    pub fn move_selection(&mut self, offset: isize) {
+        match self.focus {
+            Focus::Table => {
+                let selected = step(self.table.selected(), offset, self.row_count());
+                self.table.select(selected);
+            }
+            Focus::Activity => {
+                let selected = step(self.activity.selected(), offset, self.changes.len());
+                self.activity.select(selected);
+            }
+        }
     }
 
     pub fn select_first(&mut self) {
-        self.table.select(Some(0));
+        match self.focus {
+            Focus::Table => self.table.select(Some(0)),
+            Focus::Activity if !self.changes.is_empty() => self.activity.select(Some(0)),
+            Focus::Activity => {}
+        }
     }
 
     pub fn select_last(&mut self) {
-        self.table.select(Some(self.row_count().saturating_sub(1)));
+        match self.focus {
+            Focus::Table => self.table.select(Some(self.row_count().saturating_sub(1))),
+            Focus::Activity if !self.changes.is_empty() => self.activity.select(Some(self.changes.len() - 1)),
+            Focus::Activity => {}
+        }
     }
 
     pub fn cycle_sort(&mut self) {
@@ -245,6 +280,13 @@ impl App {
     }
 
     pub fn enter(&mut self) {
+        match self.focus {
+            Focus::Table => self.open_selected_language(),
+            Focus::Activity => self.open_selected_change(),
+        }
+    }
+
+    fn open_selected_language(&mut self) {
         if self.view != View::Languages {
             return;
         }
@@ -257,7 +299,30 @@ impl App {
         self.table.select(Some(0));
     }
 
+    fn open_selected_change(&mut self) {
+        let Some(change) = self.activity.selected().and_then(|index| self.changes.get(index)) else {
+            return;
+        };
+        if change.kind == ChangeKind::Removed {
+            return;
+        }
+        let (language, path) = (change.language, self.root.join(&change.path));
+        let Some(row) = self.files(language).iter().position(|file| file.path == path) else {
+            return;
+        };
+        if self.view == View::Languages {
+            self.languages_view_selection = self.table.selected().unwrap_or(0);
+        }
+        self.view = View::Files { language };
+        self.table.select(Some(row));
+        self.focus = Focus::Table;
+    }
+
     pub fn back(&mut self) {
+        if self.focus == Focus::Activity {
+            self.focus = Focus::Table;
+            return;
+        }
         if self.view == View::Languages {
             return;
         }
@@ -265,6 +330,25 @@ impl App {
         self.table.select(Some(self.languages_view_selection));
         self.clamp_selection();
     }
+
+    fn shift_activity_selection(&mut self, inserted: usize) {
+        if self.changes.is_empty() {
+            self.activity.select(None);
+            return;
+        }
+        if let Some(selected) = self.activity.selected() {
+            self.activity
+                .select(Some((selected + inserted).min(self.changes.len() - 1)));
+        }
+    }
+}
+
+fn step(selected: Option<usize>, offset: isize, count: usize) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+    let target = selected.unwrap_or(0) as isize + offset;
+    Some(target.clamp(0, count as isize - 1) as usize)
 }
 
 fn counts_key(counts: &LineCounts, key: SortKey) -> u64 {
@@ -383,6 +467,89 @@ mod tests {
         app.back();
         assert_eq!(app.view, View::Languages);
         assert_eq!(app.table.selected(), Some(1));
+    }
+
+    #[test]
+    fn tab_moves_focus_between_table_and_activity() {
+        let mut app = app_with(vec![file("a.rs", &RUST, 10)]);
+        app.apply_snapshot(snapshot(vec![file("a.rs", &RUST, 11)]), Instant::now());
+
+        app.focus_next();
+        assert_eq!(app.focus, Focus::Activity);
+        assert_eq!(app.activity.selected(), Some(0));
+
+        app.focus_next();
+        assert_eq!(app.focus, Focus::Table);
+    }
+
+    #[test]
+    fn arrows_move_only_the_focused_panel() {
+        let mut app = app_with(vec![file("a.rs", &RUST, 10), file("b.py", &PYTHON, 20)]);
+        app.apply_snapshot(
+            snapshot(vec![file("a.rs", &RUST, 11), file("b.py", &PYTHON, 21)]),
+            Instant::now(),
+        );
+        app.focus_next();
+
+        app.move_selection(1);
+
+        assert_eq!(app.activity.selected(), Some(1));
+        assert_eq!(app.table.selected(), Some(0));
+    }
+
+    #[test]
+    fn opening_a_change_shows_its_file_and_focuses_the_table() {
+        let mut app = app_with(vec![
+            file("a.rs", &RUST, 10),
+            file("b.rs", &RUST, 5),
+            file("c.py", &PYTHON, 20),
+        ]);
+        app.apply_snapshot(
+            snapshot(vec![
+                file("a.rs", &RUST, 10),
+                file("b.rs", &RUST, 7),
+                file("c.py", &PYTHON, 20),
+            ]),
+            Instant::now(),
+        );
+        app.focus_next();
+
+        app.enter();
+
+        assert_eq!(app.focus, Focus::Table);
+        assert_eq!(app.view, View::Files { language: "Rust" });
+        let selected = app.files("Rust")[app.table.selected().unwrap()].path.clone();
+        assert_eq!(selected, PathBuf::from("/repo/b.rs"));
+    }
+
+    #[test]
+    fn opening_a_removed_file_does_nothing() {
+        let mut app = app_with(vec![file("a.rs", &RUST, 10), file("b.rs", &RUST, 5)]);
+        app.apply_snapshot(snapshot(vec![file("a.rs", &RUST, 10)]), Instant::now());
+        app.focus_next();
+
+        app.enter();
+
+        assert_eq!(app.focus, Focus::Activity);
+        assert_eq!(app.view, View::Languages);
+    }
+
+    #[test]
+    fn activity_selection_follows_its_entry_when_new_changes_arrive() {
+        let mut app = app_with(vec![file("a.rs", &RUST, 10), file("b.rs", &RUST, 5)]);
+        app.apply_snapshot(
+            snapshot(vec![file("a.rs", &RUST, 11), file("b.rs", &RUST, 5)]),
+            Instant::now(),
+        );
+        app.focus_next();
+
+        app.apply_snapshot(
+            snapshot(vec![file("a.rs", &RUST, 11), file("b.rs", &RUST, 6)]),
+            Instant::now(),
+        );
+
+        let selected = &app.changes[app.activity.selected().unwrap()];
+        assert_eq!(selected.path, PathBuf::from("a.rs"));
     }
 
     #[test]
