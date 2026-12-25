@@ -1,6 +1,9 @@
-.PHONY: all build release run test fmt fmt-check lint check install clean
+.PHONY: all build release run test fmt fmt-check lint check install uninstall clean
 
 ARGS ?= .
+PREFIX ?= $(HOME)/.local
+BINDIR ?= $(PREFIX)/bin
+BIN := cm
 
 all: check
 
@@ -27,8 +30,12 @@ lint:
 
 check: fmt-check lint test
 
-install:
-	cargo install --path .
+install: release
+	install -d $(BINDIR)
+	install -m 755 target/release/$(BIN) $(BINDIR)/$(BIN)
+
+uninstall:
+	rm -f $(BINDIR)/$(BIN)
 
 clean:
 	cargo clean
