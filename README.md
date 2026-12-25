@@ -30,10 +30,11 @@ counts as code, and comment markers inside string literals are ignored.
 
 | Key | Action |
 |---|---|
-| `↑` `↓` / `j` `k` | Move |
+| `Tab` / `Shift-Tab` | Move focus between the table and Activity |
+| `↑` `↓` / `j` `k` | Move in the focused panel |
 | `PgUp` `PgDn`, `g` `G` | Jump |
-| `Enter` / `l` | Show the files of a language |
-| `Esc` / `h` | Back to languages |
+| `Enter` / `l` | Show the files of a language; in Activity, jump to the changed file |
+| `Esc` / `h` | Back to languages; in Activity, return focus to the table |
 | `s` | Next sort column |
 | `S` | Reverse the sort |
 | `r` | Rescan now |
