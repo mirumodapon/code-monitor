@@ -10,7 +10,7 @@ Source: https://github.com/mirumodapon/llm-prompt
 
 ## Full check
 
-Every commit must pass:
+Every commit must pass `make check`, which runs:
 
 ```sh
 cargo fmt --check
