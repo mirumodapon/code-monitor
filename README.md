@@ -5,9 +5,11 @@ spirit of [cloc](https://github.com/AlDanial/cloc), that updates itself
 while you edit.
 
 ```sh
-cargo run --release -- [PATH]
-make run ARGS=[PATH]
+make install        # installs the `cm` command into ~/.cargo/bin
+cm [PATH]
 ```
+
+Or run it without installing: `make run ARGS=[PATH]`.
 
 `PATH` defaults to the current directory. Files ignored by `.gitignore`,
 hidden files and binary files are skipped.
@@ -48,5 +50,5 @@ counts as code, and comment markers inside string literals are ignored.
 | `make check` | Format check, clippy and tests; must pass before every commit |
 | `make fmt` | Format the code |
 | `make build` / `make release` | Debug or release build |
-| `make install` | Install `code-monitor` into `~/.cargo/bin` |
+| `make install` | Install the `cm` command into `~/.cargo/bin` |
 | `make clean` | Remove build output |
